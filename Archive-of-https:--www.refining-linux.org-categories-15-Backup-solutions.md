@@ -1,39 +1,55 @@
-Performing push backups – Part 1: rdiff-backup
-Posted on26 Marat 04:14 PM by Janek Bevendorff | Comments (2) | Trackbacks (0)
+# Performing push backups – Part 1: rdiff-backup
+### Posted on26 Marat 04:14 PM by Janek Bevendorff | Comments (2) | Trackbacks (0)
 Backups are a very vital part of every computer system, be it a corporate PC network or simply your local workstation. Unfortunately, they are often neglected, although everyone knows how important they are. The “I haven't had any bad incidences yet, but I know I really should… guess what… I'll do it next week” attitude is only too well known by everybody, including myself.
+
 Performing backups is a tedious process if done wrong. Thus backups need to done automatically in the background without any user intervention. As soon as someone feels the need to do something in order to get his stuff backed up, he will ultimately end up with no backup at all (and probably a bad conscience he only forgets too fast).
+
 Not surprisingly, there are a bunch of tools you can use to crate your backups, but seldom they are just perfect. Often they are simply what I called them: “tools”. You have to know how to use them in order to build a working backup infrastructure on them. There are some plug'n'play backup programs out there such as Apple's Time Machine, but if you're like me and want to have a little more control over your backups then you have to think a little more about it.
-In this little two-part article series (Part 2) I will present two tools I've been playing around with a lot and I'll show you how you can use them to set up your own personal NAS with a spare piece of hardware such as a Raspberry Pi. No need for any expensive special storage system.
+
+In this little two-part article series I will present two tools I've been playing around with a lot and I'll show you how you can use them to set up your own personal NAS with a spare piece of hardware such as a Raspberry Pi. No need for any expensive special storage system.
+
 The two tools are in order: rdiff-backup and rsnapshot. Both have their strengths and weaknesses. Let me give you a list of their pros and cons.
-The two candidates
-rdiff-backup:
+
+## The two candidates
+
+### rdiff-backup:
 Pros:
-•	Very small backup sizes since it only stores reverse deltas
-•	Has a snapshot file system with rdiff-backup-fs making it totally transparent to the user
-•	Saves all file permissions/attributes separately by default
+* Very small backup sizes since it only stores reverse deltas
+* Has a snapshot file system with rdiff-backup-fs making it totally transparent to the user
+* Saves all file permissions/attributes separately by default
+
 Cons:
-•	Very CPU demanding and therefore pretty slow
-•	Without the rdiff-backup-fs FUSE only the last increment is accessible directly via the file system
-•	Aborted backups can't be resumed (rdiff-backup will revert to the last successful backup)
-•	Increments are a little fragile and easily corrupted
-•	rdiff-backup depends on the very same rdiff-backup version installed on the remote host
-rsnapshot:
+* Very CPU demanding and therefore pretty slow
+* Without the rdiff-backup-fs FUSE only the last increment is accessible directly via the file system
+* Aborted backups can't be resumed (rdiff-backup will revert to the last successful backup)
+* Increments are a little fragile and easily corrupted
+* rdiff-backup depends on the very same rdiff-backup version installed on the remote host
+
+### rsnapshot:
 Pros:
-•	Stores snapshots in different directories and hardlinks them, so you don't need any special tools to restore older increments
-•	Very robust, aborted or failed backups can be resumed without further consequences
-•	A lot faster with less resource consumption due to simpler calculations
-•	Actually uses rsync making it very flexible
+* Stores snapshots in different directories and hardlinks them, so you don't need any special tools to restore older increments
+* Very robust, aborted or failed backups can be resumed without further consequences
+* A lot faster with less resource consumption due to simpler calculations
+* Actually uses rsync making it very flexible
+
 Cons:
-•	Files that only changed slightly are copied completely resulting in larger backup sizes
-•	More complex to set up (okay, I admit, it's just rdiff-backup being even simpler)
+* Files that only changed slightly are copied completely resulting in larger backup sizes
+* More complex to set up (okay, I admit, it's just rdiff-backup being even simpler)
+
 You see: rdiff-backup has quite a few drawbacks. Additionally to those mentioned above I should also say that rdiff-backup hasn't experienced any visible development since 2009 whereas rsnapshot is still being worked on, which may or may not be an advantage (although the latest official release is from 2008).
+
 To say it directly: I don't use rdiff-backup anymore. I had my experiments with it, but finally I ended up using rsnapshot for reasons I'll explain in the next part. But still I think there are valid uses cases when rdiff-backup is just the right tool for you. For instance, if disk space is a very crucial constraint, you might prefer it over rsnapshot. One thing I also quite liked is that you don't have just files but real timestamped increments. rdiff-backup enables you to restore files based on their backup date, not only the file modification date (which might be wrong). rsnapshot, however, doesn't store this information. The only thing there which lets you guess the backup date is the folder name of the increment.
-Push vs. pull backups
+
+## Push vs. pull backups
 In computer networks whose nodes are always on you usually see pull backup systems where the backup servers actively “pull” the backups over from the machines which are to be backed up. This has a major advantage and that is simplicity and therefore reliability and maintainability. You only have one (or a couple) of machines implementing the logic for running backups. All the other machines are simply passive in that regard and can concentrate their resources on their real tasks. That also makes changing things such as the backup destination easier since you don't need to change the settings on each and every machine but only on the backup storage system. It also gives the backup system the opportunity to coordinate its own resources because it can decide itself when it has enough free capacities to process yet another backup in parallel.
+
 But pull backups also have their disadvantages, especially when the machines that should be backed up are not always on. Here it's very difficult for the backup system to get proper backups since some nodes might simply be down when it tries to run a backup. Therefore most consumer-targeted backup systems are “push” backup systems.
+
 Another consideration in favor of push backups is privilege separation. For performing pull backups of non-publicly accessible files and folders the remote backup system needs to log into my machine as root. Although I can still restrict the commands it can run, I don't particularly like the idea of another machine logging into my PC as root in an automatic fashion. When doing push backups, however, I don't need to log in as root anywhere. I still need root privileges on my own machine, but on the remote side I can simply log in as an unprivileged user. Call me paranoid if you don't agree.
+
 To put it in a nutshell: I will concentrate on push backups throughout this series for both rdiff-backup and rsnapshot (which is a little more fiddly in the beginning, but it can be done pretty well).
-Getting your hands dirty
+
+## Getting your hands dirty
 Let's start with some basics about how rdiff-backup basically works. Similar to rsync it connects to a remote machine and starts a daemon process (both can of course also perform local backups, but that's not within the scope of this article). The client then sends the file signatures to the daemon process which compares them to the local files. If differences are found that can't be reconstructed from the data already available in the local file, they are transferred over the wire. This requires rdiff-backup to be installed on both systems because it needs to operate on the native file system without having an additional wrapper in between such as SFTP (NFS would work, though). That being said: we can divide our backup model into two parts: the client part (being the machine to be backed up) and the server part (being the backup storage). Let's start with the server part since the client won't work without it.
 From now on I will call the client altair and the server bellatrix (which are simply the hostnames I use in my local network for my main workstation and the NAS).
 The server part
