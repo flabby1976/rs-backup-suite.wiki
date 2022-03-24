@@ -97,7 +97,7 @@ To specify which files should be included in a backup I'll use files containing 
 /root
 ```
 
-This will include all files in /usr/etc, /usr/local, /srv/http and /root, but explicitly excludes all files below /srv/http/virtual. For a more detailed description of the format of this file have a look at the rdiff-backup examples page.
+This will include all files in /usr/etc, /usr/local, /srv/http and /root, but explicitly excludes all files below /srv/http/virtual. For a more detailed description of the format of this file have a look at the [rdiff-backup examples page](http://rdiff-backup.nongnu.org/examples.html).
 
 Additionally each user has a .rdiff-backup-filelist file inside his home directory which specifies the files which should be backed up under this user. That file could look like this, for instance:
 
