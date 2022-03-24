@@ -51,41 +51,69 @@ To put it in a nutshell: I will concentrate on push backups throughout this seri
 
 ## Getting your hands dirty
 Let's start with some basics about how rdiff-backup basically works. Similar to rsync it connects to a remote machine and starts a daemon process (both can of course also perform local backups, but that's not within the scope of this article). The client then sends the file signatures to the daemon process which compares them to the local files. If differences are found that can't be reconstructed from the data already available in the local file, they are transferred over the wire. This requires rdiff-backup to be installed on both systems because it needs to operate on the native file system without having an additional wrapper in between such as SFTP (NFS would work, though). That being said: we can divide our backup model into two parts: the client part (being the machine to be backed up) and the server part (being the backup storage). Let's start with the server part since the client won't work without it.
+
 From now on I will call the client altair and the server bellatrix (which are simply the hostnames I use in my local network for my main workstation and the NAS).
-The server part
+
+### The server part
+
 I'm using a Raspberry Pi as the NAS running Arch Linux for ARM on it, but you can also use any other piece of hardware that can run rdiff-backup and preferably a Linux system.
+
 We could now follow two different approaches: we could either use one directory for each client to be backed up and let the local root push the whole system backup to that folder or we could let each user back up his own files individually. Although the second approach might look more error-prone and less reliable, it's the way I decided to go because it enables me to keep the global system backup and the backup of my personal data separate. That makes it possible that I can simply restore my own data without the need of having root access and I can also run manual backups myself, e.g. when I have worked on something important and don't want to wait until the cron daemon starts the next global backup.
+
 That said we need to find a way to keep separate users for each client and each user on those clients. Therefore I decided to use usernames consisting of the client hostname and the client username. For instance, the backup user for the user janek on the client host altair would be altair-janek. Similarly the global system backup of configuration files and shared resources would be altair-root (both being plainly unprivileged, of course).
 The storage (i.e. the backup hard drive or maybe even a RAID and/or LVM system) is mounted to /mnt/storage and contains a folder bkp which is bind mounted to /bkp (mount -o bind /mnt/storage/bkp /bkp) . This is were the home directories of the backup users will go to.
+
 First of all let's create the backup user (we're working on bellatrix):
-useradd -b /bkp -m -p '*' -s /bin/sh altair-janek
-Next we need to add an SSH key to allow passwordless login to that account (login with a password has been disabled by setting the password hash to * in the step before, but you might also want to disable it entirely in your /etc/ssh/sshd_config). After you created an SSH key on your client, transfer the public part to the server and add it to /bkp/altair-janek/.ssh/authorized_keys.
+
+    useradd -b /bkp -m -p '*' -s /bin/sh altair-janek
+
+Next we need to add an SSH key to allow passwordless login to that account (login with a password has been disabled by setting the password hash to * in the step before, but you might also want to disable it entirely in your `/etc/ssh/sshd_config`). After you created an SSH key on your client, transfer the public part to the server and add it to `/bkp/altair-janek/.ssh/authorized_keys`.
+
 A word of warning: Don't use your normal SSH key! Create a new one you only use for the backup because it must not be encrypted. Then add a Host entry in ~/.ssh/config to use the newly generated key for your backup host.
+
 This already enables our client to log in, but we don't want to give him full shell access, so we need to restrict the commands he can run. He should be able to log in via SSH, but then only push his backup using rdiff-backup. To make this work, modify the public key entry in /bkp/altair-janek/.ssh/authorized_keys as follows:
-command="rdiff-backup --server --restrict '/bkp/altair-janek/files'" ssh-rsa AAAAB3NzaC1yc...
+
+    command="rdiff-backup --server --restrict '/bkp/altair-janek/files'" ssh-rsa AAAAB3NzaC1yc...
+
 This will allow the client to only start the rdiff-backup daemon which restricts it to push files to and pull them from /bkp/altair-janek/files (that folder needs to exist, of course). Additionally you might want to chroot the user into his home directory or at least into /bkp.
 The last thing we need to do is to protect the SSH configuration by assigning ownership to root:
-chown -R root:root /bkp/altair-janek/.ssh
+
+    chown -R root:root /bkp/altair-janek/.ssh
+
 Do all this for each client user you want to enable backups for.
-The client part
+
+### The client part
+
 Now that we have set up our server, we need to perform the actual backup, which is quite simple. The client doesn't need to do anything else than running the proper rdiff-backup command. But we want to do it in a little more sophisticated way. We need a script that can be run as either root (and then performs a backup of the whole system, including the home directories) or as an unprivileged user in which case only the own home directory is backed up. Additionally, the backup of a home directory when run as root should be performed under the account of that user (otherwise we would store the backup twice on the server and in a location not accessible by him).
+
 To specify which files should be included in a backup I'll use files containing file matching patterns. All files and directories that are not specified inside those files will not be backed up. For the global system backup I use the file /etc/default/rdiff-backup-filelist which contains something like this:
+
+```
 /etc
 /usr/etc
 /usr/local
 - /srv/http/virtual/**
 /srv/http
 /root
+```
+
 This will include all files in /usr/etc, /usr/local, /srv/http and /root, but explicitly excludes all files below /srv/http/virtual. For a more detailed description of the format of this file have a look at the rdiff-backup examples page.
+
 Additionally each user has a .rdiff-backup-filelist file inside his home directory which specifies the files which should be backed up under this user. That file could look like this, for instance:
+
+```
 - **.tmp
 - **.swp
 - **/.directory
 - /home/janek/.cache
 /home/janek
 /srv/http/virtual/janek
+```
 Both files will be read from top to bottom and are “short-circuited”, i.e. the first match that is encountered will be used. Therefore /home/janek will be backed up, but without /home/janek/.cache.
+
 Now we need to actually use these files. I wrote four shell functions for this:
+
+```
 BACKUP_HOST="bellatrix"
 BACKUP_ROOT="/bkp"
 
@@ -156,7 +184,9 @@ backup_home_dirs() {
                 backup_single_home_dir "${home_dir}"
         done
 }
+```
 All we still need to do is to trigger the various backup functions depending on whether the user is root or not:
+```
 if [ $(id -u) -eq 0 ]; then
         backup_system
         backup_home_dirs
@@ -165,13 +195,22 @@ else
                 backup_single_home_dir "${HOME}" "$(id -nu)"
         fi
 fi
+```
 Now the script backs up all files and folders that are specified in ~/.rdiff-backup-filelist to the corresponding account on the backup host if run as a normal user. If the script is invoked as root, it will first back up all specified system files and then run backups for the home directories under the appropriate user accounts if a ~/.rdiff-backup-filelist file exists.
+
 I have created a tar archive with a little more polished version of the script above (download link at the end of the article). Feel free to use and modify it. The archive also contains a server directory containing scripts to automate the creation of backup users. It also contains a script rb-remove-old-increments which you can run as a cron job on the server from time to time to clean up old increments. Basically it does nothing more than running
-rdiff-backup --force --remove-older-than <time> <folder>
+
+`rdiff-backup --force --remove-older-than <time> <folder>`
+
 for each home directory. The server scripts also have a global configuration file to avoid hardcoding of path names etc. The config file is located in /usr/local/etc/default/rb-server-config. A sample file is included in the tarball.
-Last adjustments: spinning down the hard drive
+
+## Last adjustments: spinning down the hard drive
+
 The backup system is basically set up, but there is one thing left you might want to do. Especially when you're performing backups of your local system (which I suppose), you'll probably have the hard drive somewhere near you or in another room you use more often. Unfortunately, hard drives make noise and consume a lot of power, but you won't use it all the time, only a few times a day. So it doesn't need to be running all the time.
+
 Some hard drives have an automatic spin-down timeout configured inside the firmware. If not, you can configure one with hdparm -S timeout /dev/device, but oftentimes that doesn't work. But you can use another tool: sdparm (probably not installed by default). You can use this little script and run it periodically via cron to spin down your hard drive after a given amount of time:
+
+```
 #!/bin/sh
 # Check if disk has been used since last check and spin it down if not
 
@@ -194,6 +233,8 @@ if [ "$new_storage_state" = "$old_storage_state" ]; then
 fi
 
 echo "$new_storage_state" > $last_state_file
+```
+
 Use it like this: spin-down-storage sda. It will spin down the hard drive if it has been idle since you last ran the script.
 Another option (which I tend to) is to use the hd-idle tool, which does basically the same, only more elegantly (a little short note to my fellow Arch users: I had to modify the systemd unit file as described in the comments on the AUR package page to get it to work). One thing I noticed though: after switching the hard drive off and on again by hand, you sometimes seem to have to restart hd-idle.
 Performing push backups – Part 2: rsnapshot
